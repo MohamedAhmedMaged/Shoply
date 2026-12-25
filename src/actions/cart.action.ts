@@ -83,15 +83,17 @@ export async function removeCartItem(cartItemId: string) {
 export async function clearCart(cartId: string) {
   try {
     const { userId, guestId } = await resolveCartContext();
+    if (!userId && !guestId) {
+      throw new Error("Unauthorized: No cart session found");
+    }
     await connectDB();
 
     const cart = await Cart.findById(cartId);
     if (!cart) throw new Error("Cart not found");
 
-    if (userId && cart.userId?.toString() !== userId) {
-      throw new Error("Unauthorized: You can only clear your own cart");
-    }
-    if (!userId && guestId && cart.guestId !== guestId) {
+    const ownsAsUser = Boolean(userId && cart.userId?.toString() === userId);
+    const ownsAsGuest = Boolean(!userId && guestId && !cart.userId && cart.guestId === guestId);
+    if (!ownsAsUser && !ownsAsGuest) {
       throw new Error("Unauthorized: You can only clear your own cart");
     }
 

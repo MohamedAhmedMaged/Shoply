@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import mongoose from "mongoose";
 import Stripe from "stripe";
 import connectDB from "@/lib/db";
 import { Cart, CartItem, Order } from "@/models";
@@ -37,10 +38,11 @@ export async function POST(request: NextRequest) {
       case "checkout.session.completed": {
         const session = event.data.object as Stripe.Checkout.Session;
         const orderId = session.metadata?.orderId;
-        if (!orderId) break;
+        if (!orderId || !mongoose.isValidObjectId(orderId)) break;
 
-        const order = await Order.findByIdAndUpdate(
-          orderId,
+        // Atomic transition: only the first webhook delivery moves PENDING -> PROCESSING
+        const order = await Order.findOneAndUpdate(
+          { _id: orderId, status: "PENDING", paymentStatus: { $ne: "COMPLETED" } },
           {
             status: "PROCESSING",
             paymentStatus: "COMPLETED",
@@ -70,7 +72,7 @@ export async function POST(request: NextRequest) {
             invalidateCache(`cart:${order.userId}`);
           }
 
-          // Send confirmation email
+          // Send confirmation email once per order
           const { sendOrderConfirmation } = await import("@/lib/email");
           const targetEmail = session.customer_details?.email;
           if (targetEmail) {
@@ -88,10 +90,16 @@ export async function POST(request: NextRequest) {
       case "checkout.session.expired": {
         const session = event.data.object as Stripe.Checkout.Session;
         const orderId = session.metadata?.orderId;
-        if (!orderId) break;
+        if (!orderId || !mongoose.isValidObjectId(orderId)) break;
 
-        const order = await Order.findById(orderId);
-        if (order && order.status === "PENDING" && order.paymentStatus === "PENDING") {
+        // Atomic claim prevents duplicate stock restoration on concurrent Stripe retries
+        const order = await Order.findOneAndUpdate(
+          { _id: orderId, status: "PENDING", paymentStatus: "PENDING" },
+          { status: "CANCELLED", paymentStatus: "FAILED" },
+          { new: true },
+        );
+
+        if (order) {
           const { OrderItem, OrderStatusHistory } = await import("@/models");
           const items = await OrderItem.find({ orderId: order._id })
             .select("productId quantity")
@@ -102,9 +110,6 @@ export async function POST(request: NextRequest) {
               quantity: i.quantity,
             })),
           );
-          order.status = "CANCELLED";
-          order.paymentStatus = "FAILED";
-          await order.save();
 
           await OrderStatusHistory.create({
             orderId: order._id,
@@ -118,10 +123,24 @@ export async function POST(request: NextRequest) {
       }
       case "payment_intent.payment_failed": {
         const paymentIntent = event.data.object as Stripe.PaymentIntent;
-        const order = await Order.findOne({ stripePaymentId: paymentIntent.id });
-        if (order && order.paymentStatus !== "COMPLETED") {
+
+        // Atomic claim: never cancel completed orders or restore stock twice on retry
+        const previousOrder = await Order.findOneAndUpdate(
+          {
+            stripePaymentId: paymentIntent.id,
+            status: { $nin: ["CANCELLED", "DELIVERED", "SHIPPED"] },
+            paymentStatus: { $nin: ["COMPLETED", "FAILED", "REFUNDED"] },
+          },
+          {
+            paymentStatus: "FAILED",
+            status: "CANCELLED",
+          },
+          { new: false },
+        );
+
+        if (previousOrder) {
           const { OrderItem, OrderStatusHistory } = await import("@/models");
-          const items = await OrderItem.find({ orderId: order._id })
+          const items = await OrderItem.find({ orderId: previousOrder._id })
             .select("productId quantity")
             .lean();
           await restoreStock(
@@ -130,14 +149,10 @@ export async function POST(request: NextRequest) {
               quantity: i.quantity,
             })),
           );
-          const prevStatus = order.status;
-          order.paymentStatus = "FAILED";
-          order.status = "CANCELLED";
-          await order.save();
 
           await OrderStatusHistory.create({
-            orderId: order._id,
-            fromStatus: prevStatus,
+            orderId: previousOrder._id,
+            fromStatus: previousOrder.status,
             toStatus: "CANCELLED",
             changedBy: "stripe_webhook",
             note: `Stripe payment failed: ${paymentIntent.last_payment_error?.message || "Unknown error"}`,
