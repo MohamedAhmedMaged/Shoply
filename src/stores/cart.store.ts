@@ -482,12 +482,9 @@ export const useCartStore = create<CartState>((set, get) => ({
 
     set({ items: [], itemCount: 0, total: 0 });
     try {
-      // Delete each cart item individually
-      for (const item of prevItems) {
-        if (item.source === "auth") {
-          await fetch(`/api/cart?cartItemId=${item.id}`, { method: "DELETE" });
-        }
-      }
+      const res = await fetch("/api/cart?clear=true", { method: "DELETE" });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error || "Failed to clear cart");
     } catch {
       set({
         items: prevItems,

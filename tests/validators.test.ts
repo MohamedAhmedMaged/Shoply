@@ -14,7 +14,7 @@ describe("Zod Validators", () => {
       const res = registerSchema.safeParse({
         name: "Jane Doe",
         email: "jane@example.com",
-        password: "password123",
+        password: "Password123",
         role: "CUSTOMER",
       });
       assert.equal(res.success, true);
@@ -29,11 +29,20 @@ describe("Zod Validators", () => {
       assert.equal(res.success, false);
     });
 
+    it("rejects weak password without uppercase and number", () => {
+      const res = registerSchema.safeParse({
+        name: "Jane Doe",
+        email: "jane@example.com",
+        password: "passwordonly",
+      });
+      assert.equal(res.success, false);
+    });
+
     it("rejects invalid email formats", () => {
       const res = registerSchema.safeParse({
         name: "Jane Doe",
         email: "not-an-email",
-        password: "password123",
+        password: "Password123",
       });
       assert.equal(res.success, false);
     });

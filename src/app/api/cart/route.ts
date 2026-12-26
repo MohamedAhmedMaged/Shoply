@@ -92,6 +92,21 @@ export async function DELETE(request: NextRequest) {
     if (!user && !guestId) return unauthorizedResponse();
 
     const { searchParams } = new URL(request.url);
+    if (searchParams.get("clear") === "true") {
+      await connectDB();
+      const cartDoc = await Cart.findOne(user ? { userId: user.userId } : { guestId }).lean<any>();
+      if (cartDoc) {
+        await CartItem.deleteMany({ cartId: cartDoc._id });
+        await Cart.findByIdAndUpdate(cartDoc._id, { items: [] });
+        if (user) {
+          const { invalidateCache } = await import("@/lib/cache");
+          invalidateCache(`cart:${user.userId}`);
+        }
+      }
+      const cart = await getOrCreateCart(user?.userId, guestId);
+      return successResponse(cart);
+    }
+
     const cartItemId = searchParams.get("cartItemId");
     const productId = searchParams.get("productId");
     if (!cartItemId && !productId) return errorResponse("Cart item ID or product ID required", 400);
